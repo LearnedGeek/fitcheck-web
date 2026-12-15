@@ -1,0 +1,124 @@
+# Deploy fitcheck-web (static landing) to fitcheck.art on learnedgeek-host.
+# Manual trigger only (workflow_dispatch) — matches the FitCheck API deploy
+# pattern. When we've done a few clean runs, add `on: push: branches: [main]`
+# so merges auto-deploy (pure static, no tests, safe to continuously deploy).
+#
+# Pattern mirrors LearnedGeek/FitCheck's deploy.yml, minus the Node build:
+#   1. Configure SSH (raw setup, ssh-keyscan host key pinning)
+#   2. Tar-over-SSH atomic swap (fitcheck-web.new → fitcheck-web.prev → active)
+#   3. chown to www-data
+#   4. Health check curl against https://fitcheck.art/
+#
+# Required GitHub Secrets (all repo-level):
+#   DEPLOY_SSH_KEY  — private key with access to learnedgeek-host
+#   DEPLOY_HOST     — hostname or IP (5.161.205.21)
+#   DEPLOY_USER     — SSH user (currently root; same note as the API deploy —
+#                     a dedicated deploy user is a hardening opportunity)
+#
+# Prerequisites on the box (one-time, via the aspnet_site Ansible role):
+#   - /var/www/fitcheck-web/ exists, owned by www-data
+#   - Caddy block for fitcheck.art, www.fitcheck.art → root * /var/www/fitcheck-web + file_server
+#
+# No systemd service to restart — Caddy picks up new files immediately.
+
+name: Deploy to fitcheck.art
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  # Prevents two deploys colliding on /var/www/fitcheck-web/ — queue
+  # instead of cancel, since a mid-tar cancel leaves the box in an
+  # intermediate state.
+  group: deploy-hetzner-fitcheck-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Secrets exposed via env: block rather than inline ${{ secrets.X }}
+      # in the run script — keeps them out of shell command lines and
+      # process listings (SonarCloud rule githubactions:S7009).
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          : "${DEPLOY_SSH_KEY:?GH secret DEPLOY_SSH_KEY is not set on this repo}"
+          : "${DEPLOY_HOST:?GH secret DEPLOY_HOST is not set on this repo}"
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      # Tar-over-SSH atomic swap. Same pattern as the FitCheck API deploy:
+      # stage → swap. Previous version stays as fitcheck-web.prev for
+      # one-command rollback (mv fitcheck-web.prev fitcheck-web on the box).
+      #
+      # The --exclude list keeps VCS + CI metadata out of the deployed tree.
+      # Everything else in the repo root is a shippable static asset.
+      - name: Deploy via tar-over-SSH (atomic swap)
+        env:
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          : "${DEPLOY_USER:?GH secret DEPLOY_USER is not set on this repo}"
+          : "${DEPLOY_HOST:?GH secret DEPLOY_HOST is not set on this repo}"
+          tar -cf - \
+              --exclude='.git' \
+              --exclude='.github' \
+              --exclude='README.md' \
+              . | \
+            ssh -i ~/.ssh/deploy_key \
+              "$DEPLOY_USER@$DEPLOY_HOST" \
+              'set -e
+               STAGING=/var/www/fitcheck-web.new
+               ACTIVE=/var/www/fitcheck-web
+               PREV=/var/www/fitcheck-web.prev
+               rm -rf "$STAGING"
+               mkdir -p "$STAGING"
+               cd "$STAGING"
+               tar -xf -
+               chown -R www-data:www-data "$STAGING"
+               if [ -d "$ACTIVE" ]; then
+                 rm -rf "$PREV"
+                 mv "$ACTIVE" "$PREV"
+               fi
+               mv "$STAGING" "$ACTIVE"'
+
+      # Expected to fail on the very first deploy (DNS flip hasn't
+      # happened yet; fitcheck.art still points at GoDaddy's coming-soon
+      # placeholder). Post-DNS-flip this catches real regressions.
+      #
+      # --max-time 5 bounds EACH curl to 5s so the overall retry budget
+      # stays close to the 15*2s = 30s the loop implies. Without it, a
+      # server that accepts TCP but stalls could hold the step until the
+      # Actions job timeout (and because this workflow's concurrency
+      # group doesn't cancel, it would block the next deploy too).
+      #
+      # Content check (-L follow redirects, grep for a sentinel from
+      # index.html) guards against a placeholder or forwarding response
+      # answering 200 — specifically the GoDaddy coming-soon page that's
+      # live right up until the DNS cutover. Finding "FitCheck — Visualiza"
+      # confirms we served our own index.html, not a stand-in.
+      - name: Health check
+        run: |
+          URL="https://fitcheck.art/"
+          SENTINEL="FitCheck — Visualiza tu outfit con IA"
+          for i in $(seq 1 15); do
+            BODY=$(curl -sL --max-time 5 "$URL" 2>/dev/null) || BODY=""
+            if printf '%s' "$BODY" | grep -qF "$SENTINEL"; then
+              echo "$URL served fitcheck-web index.html after attempt $i"
+              exit 0
+            fi
+            echo "Attempt $i: sentinel not found in response — retrying in 2s"
+            sleep 2
+          done
+          echo "Health check failed: fitcheck-web sentinel not found in 15 attempts"
+          exit 1
