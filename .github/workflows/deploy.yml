@@ -92,33 +92,52 @@ jobs:
                fi
                mv "$STAGING" "$ACTIVE"'
 
-      # Expected to fail on the very first deploy (DNS flip hasn't
-      # happened yet; fitcheck.art still points at GoDaddy's coming-soon
-      # placeholder). Post-DNS-flip this catches real regressions.
+      # Verifies OUR deploy, not whoever owns public DNS.
       #
-      # --max-time 5 bounds EACH curl to 5s so the overall retry budget
-      # stays close to the 15*2s = 30s the loop implies. Without it, a
-      # server that accepts TCP but stalls could hold the step until the
-      # Actions job timeout (and because this workflow's concurrency
-      # group doesn't cancel, it would block the next deploy too).
+      # --resolve forces curl to connect to the box's IP directly,
+      # bypassing public DNS. Without it, the first-deploy run flagged
+      # success against a Vercel copy of the same repo (identical
+      # sentinel, same index.html), telling us nothing about whether
+      # our Caddy served the file. With --resolve, the only way this
+      # passes is if our Caddy vhost for fitcheck.art is serving the
+      # content we just shipped.
       #
-      # Content check (-L follow redirects, grep for a sentinel from
-      # index.html) guards against a placeholder or forwarding response
-      # answering 200 — specifically the GoDaddy coming-soon page that's
-      # live right up until the DNS cutover. Finding "FitCheck — Visualiza"
-      # confirms we served our own index.html, not a stand-in.
+      # -k tolerates untrusted / self-signed certs. Post-cutover this
+      # is paranoia; pre-cutover the check still won't pass via HTTPS
+      # (see below).
+      #
+      # Pre-cutover failure is EXPECTED: Caddy's auto-HTTPS refuses the
+      # TLS handshake entirely when it has no ACME-issued cert for the
+      # hostname, and ACME can't succeed while public DNS points at
+      # Vercel instead of us. Running through HTTP returns a 308 to
+      # HTTPS (Caddy auto-redirect, no content-check possibility). So
+      # on the first few deploys this step fails cleanly — which beats
+      # the prior behavior of falsely passing against Vercel. Once DNS
+      # flips to this box, Caddy auto-ACMEs and the check starts
+      # validating real content.
+      #
+      # --max-time 5 bounds EACH curl so the 15*2s loop actually caps
+      # total time. Without it, a stalled TCP accept could hold the
+      # step until Actions job timeout (and because this workflow's
+      # concurrency group doesn't cancel, it would block the next
+      # deploy too).
       - name: Health check
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
+          : "${DEPLOY_HOST:?GH secret DEPLOY_HOST is not set on this repo}"
           URL="https://fitcheck.art/"
           SENTINEL="FitCheck — Visualiza tu outfit con IA"
           for i in $(seq 1 15); do
-            BODY=$(curl -sL --max-time 5 "$URL" 2>/dev/null) || BODY=""
+            BODY=$(curl -sL --max-time 5 -k \
+                     --resolve "fitcheck.art:443:$DEPLOY_HOST" \
+                     "$URL" 2>/dev/null) || BODY=""
             if printf '%s' "$BODY" | grep -qF "$SENTINEL"; then
-              echo "$URL served fitcheck-web index.html after attempt $i"
+              echo "Our Caddy served fitcheck-web index.html after attempt $i"
               exit 0
             fi
-            echo "Attempt $i: sentinel not found in response — retrying in 2s"
+            echo "Attempt $i: sentinel not found on our box — retrying in 2s"
             sleep 2
           done
-          echo "Health check failed: fitcheck-web sentinel not found in 15 attempts"
+          echo "Health check failed: fitcheck-web sentinel not found on our box"
           exit 1
