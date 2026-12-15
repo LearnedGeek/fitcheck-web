@@ -94,17 +94,16 @@ jobs:
 
       # Verifies OUR deploy, not whoever owns public DNS.
       #
-      # --resolve forces curl to connect to the box's IP directly,
-      # bypassing public DNS. Without it, the first-deploy run flagged
-      # success against a Vercel copy of the same repo (identical
-      # sentinel, same index.html), telling us nothing about whether
-      # our Caddy served the file. With --resolve, the only way this
-      # passes is if our Caddy vhost for fitcheck.art is serving the
-      # content we just shipped.
+      # --connect-to forces curl to connect to the box (DEPLOY_HOST) directly,
+      # bypassing public DNS, while preserving fitcheck.art as the Host
+      # header and TLS SNI. Works whether DEPLOY_HOST is a hostname or an
+      # IP — unlike --resolve, which requires a numeric address.
       #
-      # -k tolerates untrusted / self-signed certs. Post-cutover this
-      # is paranoia; pre-cutover the check still won't pass via HTTPS
-      # (see below).
+      # Without this override, the first-deploy run flagged success against
+      # a Vercel copy of the same repo (identical sentinel, same index.html)
+      # which said nothing about whether our Caddy served the file. With
+      # --connect-to, the only way this passes is if our Caddy vhost for
+      # fitcheck.art is serving the content we just shipped.
       #
       # Pre-cutover failure is EXPECTED: Caddy's auto-HTTPS refuses the
       # TLS handshake entirely when it has no ACME-issued cert for the
@@ -114,7 +113,8 @@ jobs:
       # on the first few deploys this step fails cleanly — which beats
       # the prior behavior of falsely passing against Vercel. Once DNS
       # flips to this box, Caddy auto-ACMEs and the check starts
-      # validating real content.
+      # validating real content, including the cert (no -k, so a bad
+      # cert post-cutover will still fail the check — which is the point).
       #
       # --max-time 5 bounds EACH curl so the 15*2s loop actually caps
       # total time. Without it, a stalled TCP accept could hold the
@@ -129,8 +129,8 @@ jobs:
           URL="https://fitcheck.art/"
           SENTINEL="FitCheck — Visualiza tu outfit con IA"
           for i in $(seq 1 15); do
-            BODY=$(curl -sL --max-time 5 -k \
-                     --resolve "fitcheck.art:443:$DEPLOY_HOST" \
+            BODY=$(curl -sL --max-time 5 \
+                     --connect-to "fitcheck.art:443:$DEPLOY_HOST:443" \
                      "$URL" 2>/dev/null) || BODY=""
             if printf '%s' "$BODY" | grep -qF "$SENTINEL"; then
               echo "Our Caddy served fitcheck-web index.html after attempt $i"
