@@ -95,17 +95,30 @@ jobs:
       # Expected to fail on the very first deploy (DNS flip hasn't
       # happened yet; fitcheck.art still points at GoDaddy's coming-soon
       # placeholder). Post-DNS-flip this catches real regressions.
+      #
+      # --max-time 5 bounds EACH curl to 5s so the overall retry budget
+      # stays close to the 15*2s = 30s the loop implies. Without it, a
+      # server that accepts TCP but stalls could hold the step until the
+      # Actions job timeout (and because this workflow's concurrency
+      # group doesn't cancel, it would block the next deploy too).
+      #
+      # Content check (-L follow redirects, grep for a sentinel from
+      # index.html) guards against a placeholder or forwarding response
+      # answering 200 — specifically the GoDaddy coming-soon page that's
+      # live right up until the DNS cutover. Finding "FitCheck — Visualiza"
+      # confirms we served our own index.html, not a stand-in.
       - name: Health check
         run: |
           URL="https://fitcheck.art/"
+          SENTINEL="FitCheck — Visualiza tu outfit con IA"
           for i in $(seq 1 15); do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$URL" 2>/dev/null) || STATUS=000
-            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 400 ]; then
-              echo "$URL responded with HTTP $STATUS after attempt $i"
+            BODY=$(curl -sL --max-time 5 "$URL" 2>/dev/null) || BODY=""
+            if printf '%s' "$BODY" | grep -qF "$SENTINEL"; then
+              echo "$URL served fitcheck-web index.html after attempt $i"
               exit 0
             fi
-            echo "Attempt $i: HTTP $STATUS — retrying in 2s"
+            echo "Attempt $i: sentinel not found in response — retrying in 2s"
             sleep 2
           done
-          echo "Health check failed: no 2xx/3xx response in 30 seconds"
+          echo "Health check failed: fitcheck-web sentinel not found in 15 attempts"
           exit 1
