@@ -490,7 +490,7 @@ async function renderMetrics(main) {
         el("div", { class: "tile-value", text: String(value ?? 0) }),
       ]));
     }
-  } catch (err) {
+  } catch {
     slot.innerHTML = "";
     slot.appendChild(el("div", { class: "alert alert-err", text: "No se pudo cargar el panel." }));
   }
