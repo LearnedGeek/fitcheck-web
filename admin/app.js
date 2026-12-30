@@ -66,7 +66,13 @@ async function api(method, path, body) {
   const text = await res.text();
   let data = null;
   if (text) {
-    try { data = JSON.parse(text); } catch { data = { raw: text }; }
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // Non-JSON response body (e.g. an HTML error page from a proxy).
+      // Surface it as `raw` so the caller can still inspect it.
+      data = { raw: text };
+    }
   }
   if (!res.ok) throw new ApiError(res.status, data);
   return data;
@@ -82,22 +88,40 @@ class ApiError extends Error {
 
 // ── Utilities ─────────────────────────────────────────────────────────
 
+// Wraps an async callback so it can be used as a DOM event handler.
+// Addresses the "floating promise" lint: DOM listeners ignore the
+// returned Promise, which would swallow rejections. We attach a
+// .catch so any thrown error surfaces in the console.
+function asyncHandler(fn) {
+  return (e) => {
+    fn(e).catch((err) => console.error(err));
+  };
+}
+
+function applyElAttr(node, key, value) {
+  if (key === "class") node.className = value;
+  else if (key === "html") node.innerHTML = value;
+  else if (key === "text") node.textContent = value;
+  else if (key.startsWith("on") && typeof value === "function") {
+    node.addEventListener(key.slice(2).toLowerCase(), value);
+  } else {
+    node.setAttribute(key, value);
+  }
+}
+
+function appendElChild(node, child) {
+  if (child == null || child === false) return;
+  node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+}
+
 const el = (tag, attrs = {}, children = []) => {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === false || v == null) continue;
-    if (k === "class") node.className = v;
-    else if (k === "html") node.innerHTML = v;
-    else if (k.startsWith("on") && typeof v === "function") {
-      node.addEventListener(k.slice(2).toLowerCase(), v);
-    } else if (k === "text") node.textContent = v;
-    else node.setAttribute(k, v);
+    applyElAttr(node, k, v);
   }
   const kids = Array.isArray(children) ? children : [children];
-  for (const c of kids) {
-    if (c == null || c === false) continue;
-    node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
-  }
+  for (const c of kids) appendElChild(node, c);
   return node;
 };
 
@@ -112,6 +136,44 @@ function fmtDate(iso) {
     year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit",
   });
+}
+
+// Pager strip shared by every paginated view. `filters` is mutated
+// in place (offset is bumped before onReload fires) so the caller
+// keeps using the same object reference across reloads.
+function renderPager(slot, filters, returned, onReload) {
+  slot.innerHTML = "";
+  const first = filters.offset + 1;
+  const last = filters.offset + returned;
+  const info = returned === 0 ? "0 filas" : `${first}–${last}`;
+  const prev = el("button", {
+    disabled: filters.offset === 0,
+    onClick: () => {
+      filters.offset = Math.max(0, filters.offset - filters.limit);
+      onReload();
+    },
+  }, "← Anterior");
+  const next = el("button", {
+    disabled: returned < filters.limit,
+    onClick: () => {
+      filters.offset += filters.limit;
+      onReload();
+    },
+  }, "Siguiente →");
+  slot.appendChild(el("div", { class: "pager" }, [
+    el("span", { class: "page-info", text: info }),
+    prev, next,
+  ]));
+}
+
+// View renderers are async (they fetch on mount). The top-level
+// router calls them fire-and-forget, so this helper gives each view
+// a sync `reload` that handlers can call without producing a
+// floating-promise warning.
+function syncReload(asyncReload) {
+  return () => {
+    asyncReload().catch((err) => console.error(err));
+  };
 }
 
 function badge(status) {
@@ -160,14 +222,18 @@ function render() {
   const main = el("main");
   root().appendChild(main);
 
-  switch (route.view) {
-    case "metrics": return renderMetrics(main);
-    case "trials": return renderTrials(main);
-    case "suggestions": return renderSuggestions(main);
-    case "policies": return renderPolicies(main);
-    case "privacy": return renderPrivacy(main);
-    default: return renderMetrics(main);
-  }
+  const views = {
+    metrics: renderMetrics,
+    trials: renderTrials,
+    suggestions: renderSuggestions,
+    policies: renderPolicies,
+    privacy: renderPrivacy,
+  };
+  const fn = views[route.view] ?? renderMetrics;
+  // Async view renderers run fire-and-forget: each one handles its
+  // own loading / error states inside the panel, so we attach a
+  // catch-all here just to surface unexpected throws in the console.
+  fn(main).catch((err) => console.error(err));
 }
 
 function renderTopNav(activeView) {
@@ -211,7 +277,6 @@ function renderLogin() {
   wrap.appendChild(card);
 
   let mode = "login"; // "login" | "forgot"
-  let alert = null;
 
   const alertSlot = el("div");
 
@@ -231,7 +296,7 @@ function renderLogin() {
     const submit = el("button", { class: "btn-primary", type: "submit", text: "Iniciar sesión" });
 
     const form = el("form", {
-      onSubmit: async (e) => {
+      onSubmit: asyncHandler(async (e) => {
         e.preventDefault();
         submit.disabled = true;
         setAlert("");
@@ -248,7 +313,7 @@ function renderLogin() {
           else setAlert("Error de conexión. Intenta de nuevo.");
           submit.disabled = false;
         }
-      },
+      }),
     }, [
       el("div", { class: "form-field" }, [
         el("label", { text: "Correo" }), email,
@@ -277,7 +342,7 @@ function renderLogin() {
     const submit = el("button", { class: "btn-primary", type: "submit", text: "Enviar enlace" });
 
     const form = el("form", {
-      onSubmit: async (e) => {
+      onSubmit: asyncHandler(async (e) => {
         e.preventDefault();
         submit.disabled = true;
         setAlert("");
@@ -292,7 +357,7 @@ function renderLogin() {
         } finally {
           submit.disabled = false;
         }
-      },
+      }),
     }, [
       el("div", { class: "form-field" }, [
         el("label", { text: "Correo" }), email,
@@ -336,7 +401,7 @@ function renderRecover(token) {
   }
 
   const form = el("form", {
-    onSubmit: async (e) => {
+    onSubmit: asyncHandler(async (e) => {
       e.preventDefault();
       setAlert("");
       if (pw1.value !== pw2.value) { setAlert("Las contraseñas no coinciden."); return; }
@@ -367,7 +432,7 @@ function renderRecover(token) {
         }
         submit.disabled = false;
       }
-    },
+    }),
   }, [
     el("div", { class: "form-field" }, [el("label", { text: "Contraseña nueva" }), pw1]),
     el("div", { class: "form-field" }, [el("label", { text: "Repite la contraseña" }), pw2]),
@@ -454,7 +519,7 @@ async function renderTrials(main) {
   const pagerSlot = el("div");
   main.appendChild(pagerSlot);
 
-  async function reload() {
+  const reload = syncReload(async () => {
     tableSlot.innerHTML = "";
     tableSlot.appendChild(el("div", { class: "loading", text: "Cargando…" }));
     const qs = new URLSearchParams();
@@ -466,33 +531,12 @@ async function renderTrials(main) {
       const rows = await api("GET", `/admin/trials?${qs}`);
       drawTable(rows);
       countLbl.textContent = `${rows.length} resultado${rows.length === 1 ? "" : "s"}`;
-      drawPager(rows.length);
+      renderPager(pagerSlot, filters, rows.length, reload);
     } catch {
       tableSlot.innerHTML = "";
       tableSlot.appendChild(el("div", { class: "alert alert-err", text: "No se pudieron cargar los trials." }));
     }
-  }
-
-  function drawPager(returned) {
-    pagerSlot.innerHTML = "";
-    const first = filters.offset + 1;
-    const last = filters.offset + returned;
-    const info = returned === 0
-      ? "0 filas"
-      : `${first}–${last}`;
-    const prev = el("button", {
-      disabled: filters.offset === 0,
-      onClick: () => { filters.offset = Math.max(0, filters.offset - filters.limit); reload(); },
-    }, "← Anterior");
-    const next = el("button", {
-      disabled: returned < filters.limit,
-      onClick: () => { filters.offset += filters.limit; reload(); },
-    }, "Siguiente →");
-    pagerSlot.appendChild(el("div", { class: "pager" }, [
-      el("span", { class: "page-info", text: info }),
-      prev, next,
-    ]));
-  }
+  });
 
   function drawTable(rows) {
     tableSlot.innerHTML = "";
@@ -583,10 +627,10 @@ function confirmAction(title, message, onConfirm) {
       el("button", { class: "btn-secondary", onClick: close }, "Cancelar"),
       el("button", {
         class: "btn-primary",
-        onClick: async () => {
+        onClick: asyncHandler(async () => {
           try { await onConfirm(); close(); }
           catch { alert("Error al ejecutar la acción."); }
-        },
+        }),
       }, "Confirmar"),
     ]));
   });
@@ -607,14 +651,14 @@ function rejectWithNotes(row, reload) {
       el("button", { class: "btn-secondary", onClick: close }, "Cancelar"),
       el("button", {
         class: "btn-danger",
-        onClick: async () => {
+        onClick: asyncHandler(async () => {
           try {
             await api("POST", `/admin/trials/${row.id}/reject`, {
               notes: notes.value.trim() || undefined,
             });
             close(); reload();
           } catch { alert("Error al rechazar."); }
-        },
+        }),
       }, "Rechazar"),
     ]));
     notes.focus();
@@ -643,7 +687,7 @@ function editQuota(row, reload) {
       el("button", { class: "btn-secondary", onClick: close }, "Cancelar"),
       el("button", {
         class: "btn-primary",
-        onClick: async () => {
+        onClick: asyncHandler(async () => {
           const u = Number.parseInt(used.value, 10);
           const l = Number.parseInt(limit.value, 10);
           if (Number.isNaN(u) || Number.isNaN(l)) { alert("Valores inválidos."); return; }
@@ -653,7 +697,7 @@ function editQuota(row, reload) {
             });
             close(); reload();
           } catch { alert("Error al actualizar cuota."); }
-        },
+        }),
       }, "Guardar"),
     ]));
     used.focus();
@@ -686,7 +730,7 @@ async function renderSuggestions(main) {
   const slot = el("div");
   main.appendChild(slot);
 
-  async function reload() {
+  const reload = syncReload(async () => {
     slot.innerHTML = "";
     slot.appendChild(el("div", { class: "loading", text: "Cargando…" }));
     const qs = new URLSearchParams();
@@ -729,7 +773,7 @@ async function renderSuggestions(main) {
       slot.innerHTML = "";
       slot.appendChild(el("div", { class: "alert alert-err", text: "No se pudieron cargar las sugerencias." }));
     }
-  }
+  });
 
   statusSel.addEventListener("change", () => { filters.status = statusSel.value; reload(); });
   reload();
@@ -797,7 +841,7 @@ async function renderPrivacy(main) {
   const pagerSlot = el("div");
   main.appendChild(pagerSlot);
 
-  async function reload() {
+  const reload = syncReload(async () => {
     tableSlot.innerHTML = "";
     tableSlot.appendChild(el("div", { class: "loading", text: "Cargando…" }));
     const qs = new URLSearchParams();
@@ -806,7 +850,11 @@ async function renderPrivacy(main) {
     try {
       const rows = await api("GET", `/admin/privacy-acceptances?${qs}`);
       tableSlot.innerHTML = "";
-      if (!rows.length) { tableSlot.appendChild(el("div", { class: "empty", text: "Sin registros." })); drawPager(0); return; }
+      if (!rows.length) {
+        tableSlot.appendChild(el("div", { class: "empty", text: "Sin registros." }));
+        renderPager(pagerSlot, filters, 0, reload);
+        return;
+      }
       const thead = el("thead", {}, [
         el("tr", {}, [
           el("th", { text: "ID" }),
@@ -829,31 +877,12 @@ async function renderPrivacy(main) {
         ]));
       }
       tableSlot.appendChild(el("div", { class: "table-wrap" }, [el("table", {}, [thead, tbody])]));
-      drawPager(rows.length);
+      renderPager(pagerSlot, filters, rows.length, reload);
     } catch {
       tableSlot.innerHTML = "";
       tableSlot.appendChild(el("div", { class: "alert alert-err", text: "No se pudieron cargar los registros." }));
     }
-  }
-
-  function drawPager(returned) {
-    pagerSlot.innerHTML = "";
-    const first = filters.offset + 1;
-    const last = filters.offset + returned;
-    const info = returned === 0 ? "0 filas" : `${first}–${last}`;
-    const prev = el("button", {
-      disabled: filters.offset === 0,
-      onClick: () => { filters.offset = Math.max(0, filters.offset - filters.limit); reload(); },
-    }, "← Anterior");
-    const next = el("button", {
-      disabled: returned < filters.limit,
-      onClick: () => { filters.offset += filters.limit; reload(); },
-    }, "Siguiente →");
-    pagerSlot.appendChild(el("div", { class: "pager" }, [
-      el("span", { class: "page-info", text: info }),
-      prev, next,
-    ]));
-  }
+  });
 
   reload();
 }
