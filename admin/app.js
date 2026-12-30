@@ -138,6 +138,21 @@ function fmtDate(iso) {
   });
 }
 
+function pageHeader(title, sub) {
+  return el("div", { class: "page-header" }, [
+    el("div", {}, [
+      el("div", { class: "page-title", text: title }),
+      el("div", { class: "page-sub", text: sub }),
+    ]),
+  ]);
+}
+
+function tableHead(columns) {
+  return el("thead", {}, [
+    el("tr", {}, columns.map((c) => el("th", { text: c }))),
+  ]);
+}
+
 // Pager strip shared by every paginated view. `filters` is mutated
 // in place (offset is bumped before onReload fires) so the caller
 // keeps using the same object reference across reloads.
@@ -451,12 +466,7 @@ function renderRecover(token) {
 // ── View: metrics ─────────────────────────────────────────────────────
 
 async function renderMetrics(main) {
-  main.appendChild(el("div", { class: "page-header" }, [
-    el("div", {}, [
-      el("div", { class: "page-title", text: "Panel" }),
-      el("div", { class: "page-sub", text: "Resumen de actividad de FitCheck" }),
-    ]),
-  ]));
+  main.appendChild(pageHeader("Panel", "Resumen de actividad de FitCheck"));
 
   const slot = el("div", { class: "tiles" }, [
     el("div", { class: "loading", text: "Cargando…" }),
@@ -491,12 +501,7 @@ async function renderMetrics(main) {
 async function renderTrials(main) {
   const filters = { status: "", email: "", limit: 100, offset: 0 };
 
-  main.appendChild(el("div", { class: "page-header" }, [
-    el("div", {}, [
-      el("div", { class: "page-title", text: "Trials" }),
-      el("div", { class: "page-sub", text: "Solicitudes, aprobaciones y ajustes de cuota" }),
-    ]),
-  ]));
+  main.appendChild(pageHeader("Trials", "Solicitudes, aprobaciones y ajustes de cuota"));
 
   const statusSel = el("select", {}, [
     el("option", { value: "", text: "Todos los estados" }),
@@ -544,17 +549,7 @@ async function renderTrials(main) {
       tableSlot.appendChild(el("div", { class: "empty", text: "Sin resultados." }));
       return;
     }
-    const thead = el("thead", {}, [
-      el("tr", {}, [
-        el("th", { text: "ID" }),
-        el("th", { text: "Correo" }),
-        el("th", { text: "Estado" }),
-        el("th", { text: "Solicitado" }),
-        el("th", { text: "Revisado" }),
-        el("th", { text: "Cuota" }),
-        el("th", { text: "" }),
-      ]),
-    ]);
+    const thead = tableHead(["ID", "Correo", "Estado", "Solicitado", "Revisado", "Cuota", ""]);
     const tbody = el("tbody");
     for (const r of rows) tbody.appendChild(trialRow(r));
     const table = el("table", {}, [thead, tbody]);
@@ -709,12 +704,10 @@ function editQuota(row, reload) {
 async function renderSuggestions(main) {
   const filters = { status: "", limit: 200, offset: 0 };
 
-  main.appendChild(el("div", { class: "page-header" }, [
-    el("div", {}, [
-      el("div", { class: "page-title", text: "Sugerencias" }),
-      el("div", { class: "page-sub", text: "Las aprobaciones/rechazos se gestionan desde el correo de notificación." }),
-    ]),
-  ]));
+  main.appendChild(pageHeader(
+    "Sugerencias",
+    "Las aprobaciones/rechazos se gestionan desde el correo de notificación.",
+  ));
 
   const statusSel = el("select", {}, [
     el("option", { value: "", text: "Todos los estados" }),
@@ -741,15 +734,7 @@ async function renderSuggestions(main) {
       countLbl.textContent = `${rows.length} resultado${rows.length === 1 ? "" : "s"}`;
       slot.innerHTML = "";
       if (!rows.length) { slot.appendChild(el("div", { class: "empty", text: "Sin sugerencias." })); return; }
-      const thead = el("thead", {}, [
-        el("tr", {}, [
-          el("th", { text: "ID" }),
-          el("th", { text: "Usuario" }),
-          el("th", { text: "Estado" }),
-          el("th", { text: "Enviada" }),
-          el("th", { text: "Sugerencia" }),
-        ]),
-      ]);
+      const thead = tableHead(["ID", "Usuario", "Estado", "Enviada", "Sugerencia"]);
       const tbody = el("tbody");
       for (const r of rows) {
         const userCell = el("td", {}, [
@@ -782,12 +767,10 @@ async function renderSuggestions(main) {
 // ── View: policies ────────────────────────────────────────────────────
 
 async function renderPolicies(main) {
-  main.appendChild(el("div", { class: "page-header" }, [
-    el("div", {}, [
-      el("div", { class: "page-title", text: "Políticas" }),
-      el("div", { class: "page-sub", text: "Versiones de la política de privacidad vigentes y pasadas." }),
-    ]),
-  ]));
+  main.appendChild(pageHeader(
+    "Políticas",
+    "Versiones de la política de privacidad vigentes y pasadas.",
+  ));
 
   const slot = el("div", {}, [el("div", { class: "loading", text: "Cargando…" })]);
   main.appendChild(slot);
@@ -796,15 +779,8 @@ async function renderPolicies(main) {
     const rows = await api("GET", "/admin/policies");
     slot.innerHTML = "";
     if (!rows.length) { slot.appendChild(el("div", { class: "empty", text: "Sin políticas." })); return; }
-    const thead = el("thead", {}, [
-      el("tr", {}, [
-        el("th", { text: "Tipo" }),
-        el("th", { text: "Versión" }),
-        el("th", { text: "Código" }),
-        el("th", { text: "Entrada en vigor" }),
-        el("th", { text: "Próxima revisión" }),
-        el("th", { text: "Estado" }),
-      ]),
+    const thead = tableHead([
+      "Tipo", "Versión", "Código", "Entrada en vigor", "Próxima revisión", "Estado",
     ]);
     const tbody = el("tbody");
     for (const r of rows) {
@@ -829,12 +805,10 @@ async function renderPolicies(main) {
 async function renderPrivacy(main) {
   const filters = { limit: 100, offset: 0 };
 
-  main.appendChild(el("div", { class: "page-header" }, [
-    el("div", {}, [
-      el("div", { class: "page-title", text: "Aceptaciones de privacidad" }),
-      el("div", { class: "page-sub", text: "Registro de aceptaciones individuales (auditoría)." }),
-    ]),
-  ]));
+  main.appendChild(pageHeader(
+    "Aceptaciones de privacidad",
+    "Registro de aceptaciones individuales (auditoría).",
+  ));
 
   const tableSlot = el("div");
   main.appendChild(tableSlot);
@@ -855,15 +829,8 @@ async function renderPrivacy(main) {
         renderPager(pagerSlot, filters, 0, reload);
         return;
       }
-      const thead = el("thead", {}, [
-        el("tr", {}, [
-          el("th", { text: "ID" }),
-          el("th", { text: "Versión" }),
-          el("th", { text: "Código" }),
-          el("th", { text: "Aceptada" }),
-          el("th", { text: "IP" }),
-          el("th", { text: "Dispositivo" }),
-        ]),
+      const thead = tableHead([
+        "ID", "Versión", "Código", "Aceptada", "IP", "Dispositivo",
       ]);
       const tbody = el("tbody");
       for (const r of rows) {
